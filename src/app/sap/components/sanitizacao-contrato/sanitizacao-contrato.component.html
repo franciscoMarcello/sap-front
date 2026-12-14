@@ -2,10 +2,11 @@
   <div class="card-header"><h3 class="card-title">Sanitização de contratos — venda futura</h3></div>
   <div class="card-body">
     <p class="text-muted">
-      Verifica reclassificações marcadas como conciliadas (VFEC) cuja nota de origem foi cancelada ou devolvida.
+      Verifica reclassificações VFEC e VFET cuja nota de origem foi cancelada ou devolvida.
       Quando uma das pernas está sem reconciliação interna, permite cancelar as reconciliações manuais restantes,
-      cancelar as notas de apropriação vinculadas e estornar a reclassificação. O SAP lança o estorno e os
-      cancelamentos na data dos documentos originais.
+      cancelar as notas de apropriação vinculadas e estornar a reclassificação. A data contábil exigida é sempre
+      o dia da operação no SAP. Enquanto o estorno de documentos antigos nessa data não estiver homologado,
+      esses casos ficam bloqueados para correção automática.
       Devoluções parciais são exibidas apenas para análise.
     </p>
     <button type="button" class="btn btn-primary mr-2" [disabled]="ocupado" (click)="verificar()">
@@ -29,12 +30,12 @@
       <div class="alert alert-info mt-3">
         <strong>{{previa.itens.length}}</strong> reclassificação(ões) encontrada(s):
         <strong>{{elegiveis}}</strong> apta(s) para correção, {{previa.itens.length - elegiveis}} apenas para conferência.
-        Prévia gerada em <strong>{{previa.data | date:'dd/MM/yyyy':'UTC'}}</strong>.
+        Data da operação no SAP: <strong>{{previa.data | date:'dd/MM/yyyy':'UTC'}}</strong>.
         A prévia vale por 30 minutos e será revalidada antes de cada correção.
       </div>
       @if (!previa.itens.length) {
         <div class="alert alert-success">
-          Nenhuma reclassificação VFEC sem estorno vinculada a nota cancelada ou devolvida foi encontrada.
+          Nenhuma reclassificação VFEC ou VFET sem estorno vinculada a nota cancelada ou devolvida foi encontrada.
         </div>
       }
       @if (previa.itens.length) {
@@ -63,7 +64,7 @@
                     <div class="mt-1"><small>Devolução {{d.docNum}} (DocEntry {{d.docEntry}}): {{d.valor | currency:'BRL'}}</small></div>
                   }
                 </td>
-                <td><strong>LC {{it.transId}}</strong><br><small>Conciliado (VFEC)</small>
+                <td><strong>LC {{it.transId}}</strong><br><small>{{it.tipo}} · Data original {{it.dataLancamento | date:'dd/MM/yyyy':'UTC'}}</small>
                 @for (p of it.pernas; track p) {
                   <div class="mt-2">
                     {{p.debito > 0 ? 'Débito' : 'Crédito'}} · {{p.conta}}<br>
@@ -101,6 +102,7 @@
                   @for (a of it.apropriacoes; track a) {
                     <div class="mt-2">
                       <strong>Apropriação {{a.docNum}}</strong> (DocEntry {{a.docEntry}}) — {{a.cancelada ? 'já cancelada' : 'ativa'}}<br>
+                      <small>Data original: {{a.dataLancamento | date:'dd/MM/yyyy':'UTC'}}</small><br>
                       Adiantamento utilizado: {{a.adiantamento | currency:'BRL'}} · Total: {{a.valor | currency:'BRL'}}
                     </div>
                   }

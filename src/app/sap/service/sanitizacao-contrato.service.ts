@@ -5,6 +5,7 @@ import { ConfigService } from '../../core/services/config.service';
 export interface DocumentoSanitizacao { docEntry: number; docNum: number; valor: number; }
 export interface ApropriacaoSanitizacao extends DocumentoSanitizacao {
   transId: number; cancelada: boolean; adiantamento: number; contrato: number; cliente: string; filial: number;
+  dataLancamento?: string;
 }
 export interface PernaSanitizacao {
   linha: number; conta: string; parceiro: string; filial: number;
@@ -19,6 +20,7 @@ export interface ReclassificacaoSanitizacao {
   nota: DocumentoSanitizacao; situacaoNota: string; devolucoes: DocumentoSanitizacao[];
   pernas: PernaSanitizacao[]; apropriacoes: ApropriacaoSanitizacao[]; reconciliacoes: ReconciliacaoSanitizacao[];
   impedimentos: string[]; acoes: string[]; podeAplicar: boolean;
+  tipo: 'VFEC' | 'VFET'; dataLancamento?: string;
 }
 export interface PreviaSanitizacao { id: string; data: string; itens: ReclassificacaoSanitizacao[]; }
 export interface ResultadoSanitizacao {
