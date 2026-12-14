@@ -9,7 +9,7 @@ import { DocumentList } from '../../../../sap/model/markting/document-list';
 import { RouteLink } from '../../../../sap/model/route-link';
 import { OrdemCarregamento, escaparHtml } from '../../models/ordem-carregamento';
 import { AlertService } from '../../../../shared/service/alert.service';
-import { OrdemCarregamentoService } from '../../service/ordem-carregamento.service';
+import { OrdemCarregamentoService, ResultadoBoleto, ResultadoSincronizacaoNotas } from '../../service/ordem-carregamento.service';
 import { BusinessPartnerService } from '../../../sap-shared/_services/business-partners.service';
 import { PedidosVendaService } from '../../../../sap/service/document/pedidos-venda.service';
 import { ParameterService } from '../../../../shared/service/parameter.service';
@@ -20,6 +20,7 @@ import { PedidoX } from '../../modals/selecao-lotes-modal-pedido/selecao-lotes-m
 import { FATURA_RESERVA, chaveEntrada, isFaturaReserva } from '../../models/fatura-reserva';
 import { PdfCarregamentoService } from '../../service/pdf-carregamento.service';
 import { LinhaOrdem } from '../../models/linha-ordem';
+import { botoesNotas } from '../../models/botoes-notas';
 
 @Component({
     selector: 'app-ordem-selected',
@@ -35,6 +36,7 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
   @ViewChild('ordemExportImagem') ordemExportImagem?: ElementRef<HTMLElement>;
 
   placa: string = '';
+  custoFrete: number | null = null;
   nomeMotorista: string = '';
   pesoCaminhao: number | null = null;
   formTouched: boolean = false;
@@ -47,6 +49,18 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
   showLoteModalPedido: boolean = false;
   showExportMenu: boolean = false;
   baixandoDanfes = false;
+  // Ordens com geracao em andamento: trocar de ordem no meio nao trava nem libera de novo a outra.
+  private gerandoBoletosOrdens = new Set<number>();
+  get gerandoBoletos(): boolean {
+    return this.selected?.DocEntry != null && this.gerandoBoletosOrdens.has(this.selected.DocEntry);
+  }
+  baixandoBoletos = false;
+  sincronizandoNotas = false;
+  faturasReservaPendentes = 0;
+  // Ordem Aberta que ja tem notas: linhas que ainda faltam faturar (vem do backend).
+  linhasAGerar: any[] = [];
+  // Botoes da aba Notas Emitidas, pelo status das NF-e e dos boletos (botoesNotas).
+  botoes = botoesNotas([]);
   // Capacidade do caminhao (opcional), gravada em U_capacidadeCaminhao.
   capacidade: number | null = null;
 
@@ -124,6 +138,9 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
       this.notas = [];
       this.flattened = [];
       this.historico = [];
+      this.faturasReservaPendentes = 0;
+      this.linhasAGerar = [];
+      this.sincronizandoNotas = false; // importacao da ordem anterior nao prende o botao da nova
       this.hydrateFromSelected();
       this.loadNotas();
     }
@@ -201,20 +218,24 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
     if (!this.loading) this.loadNotas();
   }
 
-  private loadNotas() {
-    if (!this.selected?.DocEntry) return;
+  // depois: roda quando a carga termina (sucesso, erro ou superada por outra carga).
+  private loadNotas(depois?: () => void) {
+    if (!this.selected?.DocEntry) { depois?.(); return; }
     this.loadHistorico();
 
     this.loading = true;
     // A -> B -> A: a resposta da primeira carga de A nao pode repor notas antigas sobre a segunda.
     const seq = ++this.notasSeq;
+    this.linhasAGerar = [];
+    this.botoes = botoesNotas([]); // outra ordem nao herda os botoes da anterior enquanto carrega
     // Status da NF-e vem da TaxPlus pelo sap-odbc; se falhar, a lista sai sem status.
     const status$ = this.ordemCarregamentoService.statusNotas(this.selected.DocEntry).pipe(catchError(() => of([])));
     const docEntry = this.selected.DocEntry;
     forkJoin([this.ordemCarregamentoService.getNotasByCarregamentos(docEntry), status$]).subscribe({
       next: ([docs, status]) => {
-        if (this.selected?.DocEntry !== docEntry || seq !== this.notasSeq) return;
+        if (this.selected?.DocEntry !== docEntry || seq !== this.notasSeq) { depois?.(); return; }
         const statusPorDoc = new Map(status.map(s => [`${s.DocType}-${s.DocEntry}`, s]));
+        this.botoes = botoesNotas(status);
         this.notas = docs;
         this.motivosNfe.clear();
         this.flattened = this.notas.flatMap((nota) =>
@@ -242,17 +263,28 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
           })
         );
         this.loading = false;
-        // Faturada numa tentativa que gravou as notas e nao fechou a ordem: fecha agora.
-        if (docs.length && this.selected?.U_Status === 'Aberto') {
-          this.atualizarStatusParaFechado();
-        }
+        depois?.();
+        if (docs.length && this.selected.U_Status === 'Aberto') this.carregarLinhasAGerar(docEntry, seq);
       },
       error: (err) => {
-        if (this.selected?.DocEntry !== docEntry) return;
+        if (this.selected?.DocEntry !== docEntry || seq !== this.notasSeq) { depois?.(); return; }
         console.error('Erro ao carregar notas', err);
         this.loading = false;
+        depois?.();
       }
     });
+  }
+
+  // Nota emitida para um pedido e outro ainda sem nota: o backend diz o que falta. Recusa (400): o interceptor mostra a mensagem.
+  private carregarLinhasAGerar(docEntry: number, seq: number): void {
+    this.ordemCarregamentoService.getLinhasAGerar(docEntry).subscribe({
+      next: linhas => { if (this.selected?.DocEntry === docEntry && seq === this.notasSeq) this.linhasAGerar = linhas || []; },
+      error: () => {}
+    });
+  }
+
+  get podeGerarNota(): boolean {
+    return this.ordemAberta || (this.selected?.U_Status === 'Aberto' && !!this.notas?.length && this.linhasAGerar.length > 0);
   }
 
   // O selo e HTML da tabela (sem binding Angular): o clique no icone e pego aqui pelo data-motivo.
@@ -293,6 +325,128 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
     });
   }
 
+  // Notas emitidas direto no SAP: vincula, recarrega a ordem e so fecha se tudo foi faturado.
+  importarNotasSap(): void {
+    if (!this.selected?.DocEntry || this.sincronizandoNotas) return;
+    const ordem = this.selected;
+    this.alertService.confirm('Importar para esta ordem as notas e entregas já emitidas no SAP?').then(r => {
+      if (!r.isConfirmed) return;
+      this.sincronizandoNotas = true;
+      // sincronizandoNotas segura o overlay ate o fim do fluxo (aposImportarNotas -> loadNotas): outro fluxo que
+      // termine no meio (ex.: boletos) zera `loading` mas nao esconde o overlay.
+      this.ordemCarregamentoService.sincronizarNotas(ordem.DocEntry).subscribe({
+        next: res => this.recarregarOrdem(ordem, recarregou => this.aposImportarNotas(ordem, res, recarregou)),
+        // o interceptor de erro ja mostra a mensagem do backend
+        error: () => this.sincronizandoNotas = false
+      });
+    });
+  }
+
+  // O status vem sempre do backend: o fechamento e validado la e pode ser recusado.
+  private recarregarOrdem(ordem: OrdemCarregamento, depois?: (recarregou: boolean) => void): void {
+    this.ordemCarregamentoService.get(String(ordem.DocEntry)).subscribe({
+      next: atual => {
+        Object.assign(ordem, { U_Status: atual.U_Status, U_custoFrete: atual.U_custoFrete });
+        depois?.(true);
+      },
+      error: () => {
+        this.alertService.error('Não foi possível recarregar a ordem. Atualize a tela para conferir o status.');
+        depois?.(false);
+      }
+    });
+  }
+
+  private aposImportarNotas(ordem: OrdemCarregamento, res: ResultadoSincronizacaoNotas, recarregou: boolean): void {
+    this.faturasReservaPendentes = res.faturasReservaPendentes || 0;
+    const linhas = [
+      `${res.vinculadas.length} nota(s) vinculada(s)` + (res.jaVinculadas.length ? `, ${res.jaVinculadas.length} já vinculada(s)` : '') + '.',
+      res.conflitos.length ? `${res.conflitos.length} nota(s) já pertence(m) a outra ordem de carregamento: ${res.conflitos.join(', ')}.` : '',
+      res.pedidosSemNota.length ? `${res.pedidosSemNota.length} pedido(s) ainda sem nota: ${res.pedidosSemNota.join(', ')}.` : '',
+      res.entregasVinculadas?.length ? `Entregas de venda futura vinculadas: ${res.entregasVinculadas.length}.` : '',
+      res.entregasConflito?.length ? `Entregas não vinculadas (quantidade maior que a retirada): ${res.entregasConflito.join(', ')}.` : '',
+      this.faturasReservaPendentes > 0 ? `Retiradas de fatura de reserva pendentes: ${this.faturasReservaPendentes}.` : '',
+      res.todosFaturados ? 'Todos os pedidos foram faturados.' : '',
+    ].filter(Boolean);
+    this.alertService.info(linhas.join('\n'));
+    if (this.selected !== ordem) { this.sincronizandoNotas = false; return; }
+    const fim = () => { this.sincronizandoNotas = false; };
+    // Unico caminho de fechamento do front; sem a ordem recarregada nao decide pelo status em memoria.
+    if (res.todosFaturados && recarregou && ordem.U_Status === 'Aberto') this.atualizarStatusParaFechado(() => this.loadNotas(fim));
+    else this.loadNotas(fim);
+  }
+
+  // Ordem ja com notas, mas com retiradas de fatura de reserva pendentes (so vem do resultado da importacao).
+  get podeGerarEntregasPendentes(): boolean {
+    return this.selected?.U_Status === 'Aberto' && !!this.notas?.length && this.faturasReservaPendentes > 0 && !this.linhasAGerar.length;
+  }
+
+  // So as linhas de fatura de reserva que faltam entregar, com o saldo em Quantity, entram no modal de lotes.
+  gerarEntregasPendentes(): void {
+    if (!this.selected?.DocEntry) return;
+    const ordem = this.selected;
+    this.alertService.confirm('Gerar as entregas das retiradas de fatura de reserva pendentes?').then(r => {
+      if (!r.isConfirmed) return;
+      this.loading = true;
+      this.ordemCarregamentoService.getEntregasPendentes(ordem.DocEntry).subscribe({
+        next: linhas => {
+          this.loading = false;
+          if (this.selected !== ordem) return;
+          if (!linhas?.length) {
+            this.faturasReservaPendentes = 0;
+            this.alertService.info('Não há entregas pendentes para gerar.');
+            return;
+          }
+          this.pedidosXAuxiliares = this.criarEstruturaPedidoX(linhas);
+          this.showLoteModalPedido = true;
+        },
+        // o interceptor de erro ja mostra a mensagem do backend
+        error: () => this.loading = false
+      });
+    });
+  }
+
+  gerarBoletos(): void {
+    if (!this.selected?.DocEntry || this.gerandoBoletos) return;
+    const docEntry = this.selected.DocEntry;
+    this.gerandoBoletosOrdens.add(docEntry);
+    const fim = () => this.gerandoBoletosOrdens.delete(docEntry);
+    this.ordemCarregamentoService.gerarBoletos(docEntry).subscribe({
+      next: (resultado) => {
+        fim();
+        const conta = (s: ResultadoBoleto['situacao']) => resultado.filter(r => r.situacao === s).length;
+        const outraOrdem = this.selected?.DocEntry !== docEntry;
+        const resumo = (outraOrdem ? `Ordem ${docEntry}: ` : '') +
+          `${conta('GERADO')} nota(s) com boleto gerado, ${conta('JA_TINHA')} já tinha(m) boleto, ` +
+          `${conta('JA_PAGA')} já paga(s), ${conta('NAO_E_BOLETO')} não é(são) boleto, ${conta('ERRO')} com erro.`;
+        const erros = resultado.filter(r => r.situacao === 'ERRO').map(r => `${r.nota}: ${r.mensagem}`);
+        if (erros.length) this.alertService.error(`${resumo}\n${erros.join('\n')}`);
+        else this.alertService.info(resumo);
+        // loadNotas e nao atualizarNotas: uma atualizacao manual em andamento pode ter lido o status de antes.
+        if (!outraOrdem) this.loadNotas();
+      },
+      // o interceptor de erro ja mostra a mensagem do backend
+      error: () => fim()
+    });
+  }
+
+  baixarBoletos(): void {
+    if (!this.selected?.DocEntry) return;
+    const docEntry = this.selected.DocEntry;
+    this.baixandoBoletos = true;
+    this.ordemCarregamentoService.boletos(docEntry).subscribe({
+      next: (zip) => {
+        const url = URL.createObjectURL(zip);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `boletos-ordem-${docEntry}.zip`;
+        link.click();
+        URL.revokeObjectURL(url);
+        this.baixandoBoletos = false;
+      },
+      error: () => this.baixandoBoletos = false
+    });
+  }
+
   get ocupacaoCaminhao(): number {
     const capacidade = Number(this.selected?.U_capacidadeCaminhao) || 0;
     return capacidade > 0 ? Math.round(this.totalPesoPedidos / capacidade * 100) : 0;
@@ -300,24 +454,21 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
 
   cancelarOrdem(): void {
     if (!this.selected) return;
+    const ordem = this.selected;
 
-    if (this.alertService.confirm('Tem certeza que deseja cancelar esta Ordem de Carregamento? Isso irá desvincular todos os pedidos.')) {
+    this.alertService.confirm('Tem certeza que deseja cancelar esta Ordem de Carregamento? Isso irá desvincular todos os pedidos.').then(r => {
+      if (!r.isConfirmed) return;
       this.loading = true;
-      this.ordemCarregamentoService.cancelar(this.selected.DocEntry).subscribe({
+      // Sucesso ou recusa (ex.: ordem alterada por outro usuario, mostrada pelo interceptor): o status final e o do backend.
+      const fim = () => this.recarregarOrdem(ordem, () => { if (this.selected === ordem) this.loading = false; });
+      this.ordemCarregamentoService.cancelar(ordem.DocEntry).subscribe({
         next: () => {
           this.alertService.info('Ordem de Carregamento cancelada com sucesso!');
-          if (this.selected) {
-            this.selected.U_Status = 'Cancelado';
-          }
-          this.loading = false;
+          fim();
         },
-        error: (err) => {
-          console.error(err);
-          this.alertService.error('Erro ao cancelar a Ordem de Carregamento: ' + (err.error?.message || err.message));
-          this.loading = false;
-        }
+        error: fim
       });
-    }
+    });
   }
 
   // Modelo da logistica (BPF): confere o veiculo e deixa as lacunas de lote para preencher a mao.
@@ -350,9 +501,11 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
     }
 
     this.placa = this.selected.U_placa || '';
-    this.capacidade = this.selected.U_capacidadeCaminhao || null;
+    this.custoFrete = this.selected.U_custoFrete ?? null;
+    this.capacidade = this.selected.U_capacidadeCaminhao ?? null;
     this.nomeMotorista = this.selected.U_motorista || '';
     this.pesoCaminhao = this.totalPesoPedidos || null;
+    this.carregarTransportadora(this.selected.U_transportadora);
 
     if (this.selected.pedidosVendaCarregados && this.selected.pedidosVenda.length > 0) {
       this.syncPedidosState(this.selected.pedidosVenda);
@@ -390,18 +543,48 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
 
   private resetState() {
     this.placa = '';
+    this.custoFrete = null;
     this.nomeMotorista = '';
     this.pesoCaminhao = null;
     this.lastSelectedDocEntry = null;
     this.lastPedidosRef = null;
     this.pedidosXAuxiliares = [];
+    this.definirTransportadora(null);
   }
 
-  selectBp(event: BusinessPartner): void {
+  /**
+   * Transportadora ja gravada na ordem. Sem isso o campo vinha vazio (ou com a da ordem aberta antes)
+   * e salvar a Logistica gravava U_transportadora errado ou nulo. O codigo entra na hora, e o nome
+   * completo quando o SAP responde: se a consulta falhar ou demorar, salvar ainda preserva o codigo.
+   */
+  private carregarTransportadora(cardCode: string | null | undefined): void {
+    this.definirTransportadora(cardCode ? Object.assign(new BusinessPartner(), { CardCode: cardCode, CardName: cardCode }) : null);
+  }
+
+  selectBp(event: BusinessPartner | undefined): void {
     if (!this.ordemAberta) return;
-    this.businessPartnerService.get(event.CardCode).subscribe({
-      next: (bp) => this.businessPartner = bp,
-      error: () => this.alertService.error('Erro ao carregar dados do parceiro.')
+    // Botao de limpar do campo emite undefined.
+    this.definirTransportadora(event || null);
+  }
+
+  /** Cada troca (carga da ordem, escolha, limpeza) invalida a consulta anterior ainda em voo. */
+  private transportadoraSeq = 0;
+
+  /**
+   * A transportadora vale na hora (salvar ja grava o CardCode dela); o GET so completa o cadastro.
+   * Resposta de uma troca anterior e descartada: sem isso, a da ordem salva chegando depois de o
+   * usuario limpar ou escolher outra desfazia a escolha. Falha no GET: o ErrorInterceptor ja avisa,
+   * e a transportadora fica com o que ja tinha (o CardCode continua valendo para salvar).
+   */
+  private definirTransportadora(bp: BusinessPartner | null): void {
+    const seq = ++this.transportadoraSeq;
+    this.businessPartner = bp;
+    if (!bp) return;
+    this.businessPartnerService.get(bp.CardCode).subscribe({
+      next: (completo) => {
+        if (seq === this.transportadoraSeq) this.businessPartner = completo;
+      },
+      error: () => {}
     });
   }
 
@@ -415,8 +598,26 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
       return;
     }
 
-    this.pedidosXAuxiliares = this.criarEstruturaPedidoX(this.selected.pedidosVenda);
-    this.showLoteModalPedido = true;
+    if (!this.notas?.length) {
+      this.pedidosXAuxiliares = this.criarEstruturaPedidoX(this.selected.pedidosVenda);
+      this.showLoteModalPedido = true;
+      return;
+    }
+    // Com notas ja emitidas, so entram as linhas que faltam faturar e as retiradas de reserva pendentes:
+    // o backend gera as duas coisas num POST so e recusa se faltar lote em qualquer uma.
+    const ordem = this.selected;
+    const aGerar = this.linhasAGerar.map(l => ({ ...l, BaseLine: l.LineNum }));
+    this.loading = true;
+    this.ordemCarregamentoService.getEntregasPendentes(ordem.DocEntry).subscribe({
+      next: reservas => {
+        this.loading = false;
+        if (this.selected !== ordem) return;
+        this.pedidosXAuxiliares = this.criarEstruturaPedidoX([...aGerar, ...(reservas || [])]);
+        this.showLoteModalPedido = true;
+      },
+      // o interceptor de erro ja mostra a mensagem do backend
+      error: () => this.loading = false
+    });
   }
 
   onLotesConfirmados(mapaLotes: Map<string, BatchStock[]>): void {
@@ -441,14 +642,16 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
     this.ordemCarregamentoService.saveSelectedLotes(ordem.DocEntry, lotesToSave).subscribe({
       next: () => {
         this.alertService.confirm('Nota fiscal confirmada com sucesso!');
-        // O backend fecha a ordem ao gerar as notas; se o usuario ja trocou de ordem, so marca a do envio.
-        ordem.U_Status = 'Fechado';
-        if (this.selected === ordem) this.loadNotas();
+        // O backend fecha a ordem so se ficar completa: o status vem dele, nao e presumido.
+        this.faturasReservaPendentes = 0; // contagem da importacao ficou velha
+        this.recarregarOrdem(ordem, () => { if (this.selected === ordem) this.loadNotas(); });
         this.showLoteModal = false;
       },
       error: (error) => {
         this.alertService.error('Erro ao confirmar nota: ' + (error.error?.message || error.message));
         this.loading = false;
+        // a validacao de lotes pode ter falhado depois de gravar algo: confere o estado no backend
+        this.recarregarOrdem(ordem, () => { if (this.selected === ordem) this.loadNotas(); });
       }
     });
   }
@@ -472,14 +675,16 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
     this.ordemCarregamentoService.saveSelectedLotes(ordem.DocEntry, lotesToSave).subscribe({
       next: () => {
         this.alertService.confirm('Nota fiscal confirmada com sucesso!');
-        // O backend fecha a ordem ao gerar as notas; se o usuario ja trocou de ordem, so marca a do envio.
-        ordem.U_Status = 'Fechado';
-        if (this.selected === ordem) this.loadNotas();
+        // O backend fecha a ordem so se ficar completa: o status vem dele, nao e presumido.
+        this.faturasReservaPendentes = 0; // contagem da importacao ficou velha
+        this.recarregarOrdem(ordem, () => { if (this.selected === ordem) this.loadNotas(); });
         this.showLoteModalPedido = false;
       },
       error: (error) => {
         this.alertService.error('Erro ao confirmar nota: ' + (error.error?.message || error.message));
         this.loading = false;
+        // a validacao de lotes pode ter falhado depois de gravar algo: confere o estado no backend
+        this.recarregarOrdem(ordem, () => { if (this.selected === ordem) this.loadNotas(); });
       }
     });
   }
@@ -502,32 +707,44 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
   }
 
   salvarLogistica(): void {
-    if (!this.ordemAberta || !this.validateForm()) return;
+    if (!this.ordemAberta) return;
+    // O custo do frete pode ser salvo sozinho; placa e motorista so sao exigidos ao preencher dados do veiculo.
+    const veiculo = !!(this.placa?.trim() || this.nomeMotorista?.trim() || this.businessPartner?.CardCode || Number(this.capacidade) > 0);
+    if (veiculo ? !this.validateForm() : Number(this.capacidade) < 0) {
+      if (!veiculo) this.alertService.error('A capacidade do caminhão não pode ser negativa.');
+      return;
+    }
+    if (Number(this.custoFrete) < 0) {
+      this.alertService.error('O custo do frete não pode ser negativo.');
+      return;
+    }
 
     this.loading = true;
 
     const dados = {
       U_placa: this.placa,
       U_motorista: this.nomeMotorista,
-      U_capacidadeCaminhao: this.capacidade ? String(this.capacidade) : null,
-      U_transportadora: this.businessPartner?.CardCode || null
+      U_capacidadeCaminhao: this.capacidade != null ? String(this.capacidade) : null,
+      U_transportadora: this.businessPartner?.CardCode || null,
+      U_custoFrete: this.custoFrete ?? null
     };
 
-    this.ordemCarregamentoService.atualizarLogistica(this.selected!.DocEntry, dados).subscribe({
+    const docEntry = this.selected!.DocEntry;
+    this.ordemCarregamentoService.atualizarLogistica(docEntry, dados).subscribe({
       next: () => {
         this.alertService.confirm('Dados de logística salvos com sucesso!');
         this.loadHistorico();
-        if (this.selected) {
+        // Trocou de ordem antes da resposta: this.selected e os campos da tela ja sao de outra ordem.
+        if (this.selected?.DocEntry === docEntry) {
           this.selected.U_placa = this.placa;
           this.selected.U_motorista = this.nomeMotorista;
           this.selected.U_capacidadeCaminhao = this.capacidade;
           this.selected.U_transportadora = this.businessPartner?.CardCode;
+          this.selected.U_custoFrete = dados.U_custoFrete ?? undefined;
         }
       },
-      error: (err) => {
-        this.alertService.error('Erro ao salvar logística: ' + (err.error?.message || err.message));
-        this.loading = false;
-      },
+      // O ErrorInterceptor ja mostra a mensagem do backend (400 {mensagem} ou {error}); um alerta aqui seria o segundo.
+      error: () => this.loading = false,
       complete: () => {
         this.loading = false;
       }
@@ -658,18 +875,15 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
     return [Object.assign(new DocumentList(), response)];
   }
 
-  private atualizarStatusParaFechado(): void {
+  private atualizarStatusParaFechado(depois?: () => void): void {
     // A resposta pode chegar depois de o usuario trocar de ordem: atualiza a ordem da requisicao.
     const ordem = this.selected!;
     this.loading = true;
-    this.ordemCarregamentoService.atualizarStatus(ordem.DocEntry, { U_Status: 'Fechado' }).subscribe({
-      next: () => ordem.U_Status = 'Fechado',
-      error: (err) => {
-        this.alertService.error('Erro ao atualizar status: ' + err.message);
-        if (this.selected === ordem) this.loading = false;
-      },
-      complete: () => { if (this.selected === ordem) this.loading = false; }
+    // Sucesso ou recusa (400 com as pendencias, mostrado pelo interceptor): o status final e o do backend.
+    const fim = () => this.recarregarOrdem(ordem, () => {
+      if (this.selected === ordem) { this.loading = false; depois?.(); }
     });
+    this.ordemCarregamentoService.atualizarStatus(ordem.DocEntry, { U_Status: 'Fechado' }).subscribe({ next: fim, error: fim });
   }
 
   private criarEstruturaPedidoX(pedidos: any[]): PedidoX[] {
@@ -719,7 +933,7 @@ export class OrdemCarregamentoSelectedComponent implements OnInit, OnChanges {
         resultado.push({
           DocEntry: pedido.docEntry,
           BaseType: pedido.baseType,
-          BaseLine: pedido.baseType === FATURA_RESERVA ? item.baseLine : undefined,
+          BaseLine: item.baseLine,
           ItemCode: item.itemCode,
           Batches: item.lotesSelecionados.map(lote => ({
             BatchNumber: lote.DistNumber,

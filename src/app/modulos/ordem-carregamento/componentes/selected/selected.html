@@ -42,7 +42,7 @@
           </div>
         </div>
 
-        @if (ordemAberta) {
+        @if (podeGerarNota) {
           <button
             (click)="iniciarGeracaoNota()"
             type="button"
@@ -55,6 +55,17 @@
             @if (loading) {
               <span><i class="fas fa-spinner fa-spin"></i> Processando...</span>
             }
+          </button>
+        }
+
+        @if (podeGerarEntregasPendentes) {
+          <button
+            (click)="gerarEntregasPendentes()"
+            type="button"
+            class="btn btn-warning mr-3"
+            [disabled]="loading || !selected?.pedidosVendaCarregados"
+            title="Gera as entregas das retiradas de fatura de reserva que ainda faltam">
+            <i class="fas fa-truck-loading"></i> Gerar entregas pendentes
           </button>
         }
 
@@ -125,6 +136,14 @@
           <small class="text-muted d-block">Frete total</small>
           <b>{{ totalFrete | currency:'BRL' }}</b>
         </div>
+        <div class="col-6 col-md-2">
+          <small class="text-muted d-block" title="Valor pago às transportadoras terceiras; não é o frete faturado ao cliente.">Custo do frete <i class="fas fa-info-circle"></i></small>
+          @if (selected?.U_custoFrete != null) {
+            <b>{{ selected.U_custoFrete | currency:'BRL' }}</b>
+          } @else {
+            <span class="text-muted">—</span>
+          }
+        </div>
       </div>
 
       <dl class="row">
@@ -178,7 +197,7 @@
             <div class="row">
               <div class="col-md-6">
                 <fieldset class="form-group" [disabled]="!ordemAberta">
-                  <app-transportadora-search [(ngModel)]="businessPartner" (selected)="selectBp($event)"></app-transportadora-search>
+                  <app-transportadora-search [transportadora]="businessPartner" (selected)="selectBp($event)"></app-transportadora-search>
                 </fieldset>
               </div>
               <div class="col-md-6">
@@ -198,6 +217,14 @@
                     [disabled]="!ordemAberta" />
                 </div>
               </div>
+              <div class="col-md-6">
+                <div class="form-group">
+                  <label for="custoFreteLogistica">Custo do frete <small class="text-muted">opcional</small></label>
+                  <input id="custoFreteLogistica" type="number" min="0" step="0.01" class="form-control"
+                    [(ngModel)]="custoFrete" [disabled]="!ordemAberta" placeholder="R$ 0,00" />
+                  <small class="text-muted">Valor pago às transportadoras terceiras, diferente do frete faturado ao cliente.</small>
+                </div>
+              </div>
               <div class="col-12 text-right">
                 <button class="btn btn-primary" (click)="salvarLogistica()"
                   [disabled]="loading || !ordemAberta">
@@ -213,9 +240,26 @@
                 title="Recarrega as notas, o status da NF-e e o histórico">
                 <i class="fas fa-sync-alt" [class.fa-spin]="loading"></i> Atualizar
               </button>
-              @if (notas?.length) {
+              @if (selected?.U_Status == 'Aberto') {
+                <button type="button" class="btn btn-sm btn-outline-success ml-2" (click)="importarNotasSap()" [disabled]="loading || sincronizandoNotas"
+                  title="Vincula a esta ordem as notas dos pedidos que já foram emitidas direto no SAP">
+                  <i class="fas" [ngClass]="sincronizandoNotas ? 'fa-spinner fa-spin' : 'fa-file-import'"></i> Importar notas e entregas do SAP
+                </button>
+              }
+              @if (botoes.danfes) {
                 <button type="button" class="btn btn-sm btn-outline-primary ml-2" (click)="baixarDanfes()" [disabled]="baixandoDanfes">
                   <i class="fas" [ngClass]="baixandoDanfes ? 'fa-spinner fa-spin' : 'fa-file-pdf'"></i> Baixar DANFEs (zip)
+                </button>
+              }
+              @if (botoes.gerarBoletos) {
+                <button type="button" class="btn btn-sm btn-outline-primary ml-2" (click)="gerarBoletos()" [disabled]="gerandoBoletos"
+                  title="Gera na BankPlus os boletos que faltam nas notas autorizadas desta ordem">
+                  <i class="fas" [ngClass]="gerandoBoletos ? 'fa-spinner fa-spin' : 'fa-barcode'"></i> Gerar boletos
+                </button>
+              }
+              @if (botoes.baixarBoletos) {
+                <button type="button" class="btn btn-sm btn-outline-primary ml-2" (click)="baixarBoletos()" [disabled]="baixandoBoletos">
+                  <i class="fas" [ngClass]="baixandoBoletos ? 'fa-spinner fa-spin' : 'fa-file-pdf'"></i> Baixar boletos (zip)
                 </button>
               }
             </div>
@@ -239,8 +283,8 @@
     <button type="button" class="btn btn-secondary" (click)="voltar()">Voltar</button>
   </div>
 
-  @if (loading) {
-    <div class="overlay">
+  @if (loading || sincronizandoNotas) {
+    <div class="overlay overlay-spinner-visivel">
       <i class="fas fa-2x fa-sync-alt fa-spin"></i>
     </div>
   }

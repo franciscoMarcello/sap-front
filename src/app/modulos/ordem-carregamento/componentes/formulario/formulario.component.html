@@ -51,13 +51,16 @@
           </div>
           <div class="col-sm-2">
             <div class="form-group">
-              <app-localidade-search #localidadeSearch (selected)="selectLocalidade($event)"></app-localidade-search>
-              @if (localidade) {
-                <small class="text-muted">
-                  {{ localidade.Name }}
-                  <a href="javascript:void(0)" class="ml-1" (click)="limparLocalidade(localidadeSearch)" title="Buscar todas as localidades">
-                    <i class="fas fa-times"></i> limpar
-                  </a>
+              <app-localidade-search #localidadeSearch (selected)="selectLocalidade($event, localidadeSearch)"></app-localidade-search>
+              @if (localidades.length) {
+                <small class="d-block text-muted">
+                  @for (loc of localidades; track loc.Code) {
+                    <span class="badge badge-info mr-1">
+                      {{ loc.Name }}
+                      <a href="javascript:void(0)" class="text-white ml-1" (click)="removerLocalidade(loc)" [attr.aria-label]="'Remover ' + loc.Name"><i class="fas fa-times"></i></a>
+                    </span>
+                  }
+                  <a href="javascript:void(0)" (click)="limparLocalidades(localidadeSearch)" title="Buscar todas as localidades">limpar</a>
                 </small>
               }
             </div>
@@ -83,20 +86,36 @@
               </select>
             </div>
           </div>
-          <div class="col-sm-4 d-flex align-items-end">
-            <div class="form-group mr-2">
-              <button
-                class="btn btn-primary"
-                [disabled]="!canFilter()"
-                (click)="criarAnalise()"
-                >
-                <i class="fas fa-search"></i> Filtrar
-              </button>
+          <div class="col-sm-2">
+            <div class="form-group">
+              <label for="frete">Frete</label>
+              <select id="frete" class="form-control" [(ngModel)]="frete" [disabled]="tipoDocumento === 'nf-venda-futura'" [attr.aria-describedby]="tipoDocumento !== 'pedido' ? 'freteAjuda' : null">
+                <option value="todos">Todos</option>
+                <option value="com">Com frete</option>
+                <option value="sem">Sem frete</option>
+              </select>
+              @if (tipoDocumento !== 'pedido') {
+                <small id="freteAjuda" class="text-muted">O filtro de frete vale só para pedidos.</small>
+              }
             </div>
-            @if (!canFilter()) {
-              <small class="form-group text-muted">Escolha a filial para filtrar.</small>
-            }
-
+          </div>
+          <div class="col-sm-4">
+            <div class="form-group">
+              <!-- spacer: keeps the button level with the selects even when the frete hint grows the row -->
+              <label class="invisible" aria-hidden="true">&nbsp;</label>
+              <div class="d-flex align-items-center">
+                <button
+                  class="btn btn-primary mr-2"
+                  [disabled]="!canFilter()"
+                  (click)="criarAnalise()"
+                  >
+                  <i class="fas fa-search"></i> Filtrar
+                </button>
+                @if (!canFilter()) {
+                  <small class="text-muted">Escolha a filial para filtrar.</small>
+                }
+              </div>
+            </div>
           </div>
         </div>
       </card>
@@ -116,6 +135,7 @@
         <button
           class="btn btn-success btn-block"
           (click)="sendOrder()"
+          [disabled]="ordemCarregamento.DocEntry && !pedidosCarregados"
           >
           {{ ordemCarregamento.DocEntry ? 'Atualizar Ordem' : 'Criar Ordem' }}
         </button>
@@ -130,7 +150,7 @@
       }
     </div>
     @if (loading) {
-      <div class="overlay">
+      <div class="overlay overlay-spinner-visivel">
         <i class="fas fa-2x fa-sync-alt fa-spin"></i>
       </div>
     }

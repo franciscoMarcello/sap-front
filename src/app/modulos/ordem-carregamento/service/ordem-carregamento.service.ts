@@ -9,6 +9,26 @@ import { OrdemCarregamentoDto } from '../models/ordem-carregamento-dto';
 import { DocumentList } from '../../../sap/model/markting/document-list';
 import { PedidoVenda } from '../../../sap/model/document/pedido-venda.model';
 
+export interface ResultadoBoleto {
+  nota: string;
+  situacao: 'GERADO' | 'JA_TINHA' | 'JA_PAGA' | 'NAO_E_BOLETO' | 'ERRO';
+  mensagem: string;
+}
+
+export interface ResultadoSincronizacaoNotas {
+  vinculadas: number[];
+  jaVinculadas: number[];
+  // notas que ja estao em outra ordem de carregamento
+  conflitos: number[];
+  pedidosSemNota: number[];
+  // retiradas de fatura de reserva ainda pendentes (mantem todosFaturados=false)
+  faturasReservaPendentes?: number;
+  // entregas de venda futura feitas direto no SAP: vinculadas agora / nao vinculadas (passam da quantidade da retirada)
+  entregasVinculadas?: number[];
+  entregasConflito?: number[];
+  todosFaturados: boolean;
+}
+
 export interface CarregamentoDetalhes {
   DocEntry: number;
   Quantity: number;
@@ -82,6 +102,21 @@ export class OrdemCarregamentoService {
     return this.http.post(`${this.url}/${id}/finalizar`, {});
   }
 
+  // Vincula a ordem as notas ja emitidas no SAP; nao fecha a ordem.
+  sincronizarNotas(id: number): Observable<ResultadoSincronizacaoNotas> {
+    return this.http.post<ResultadoSincronizacaoNotas>(`${this.url}/${id}/sincronizar-notas`, {});
+  }
+
+  // Linhas de fatura de reserva ainda sem entrega (Quantity = saldo), no formato que o modal de lotes ja usa.
+  getEntregasPendentes(id: number): Observable<any[]> {
+    return this.http.get<any[]>(`${this.url}/${id}/entregas-pendentes`);
+  }
+
+  // Linhas que ainda faltam faturar numa ordem que ja tem notas; 400 {mensagem} quando a geracao esta recusada.
+  getLinhasAGerar(id: number): Observable<{ DocEntry: number; LineNum: number; DocNum: number; ItemCode: string; Quantity: number }[]> {
+    return this.http.get<any[]>(`${this.url}/${id}/linhas-a-gerar`);
+  }
+
   // Quantidade em ordens Abertas de todos os itens: { ItemCode: quantidade }.
   getEstoqueEmCarregamentoItens(): Observable<{ [itemCode: string]: number }> {
     return this.http.get<{ [itemCode: string]: number }>(`${this.url}/estoque-em-carregamento-itens`);
@@ -116,7 +151,7 @@ export class OrdemCarregamentoService {
     return ordemCarregamento;
   }
 
-  atualizarLogistica(docEntry: number, dados: { U_placa: string, U_motorista: string, U_capacidadeCaminhao?: string | number | null, U_transportadora?: string | null}): Observable<any>{
+  atualizarLogistica(docEntry: number, dados: { U_placa: string, U_motorista: string, U_capacidadeCaminhao?: string | number | null, U_transportadora?: string | null, U_custoFrete?: number | null}): Observable<any>{
     return this.http.post(`${this.url}/${docEntry}/logistica`, dados);
   }
 
@@ -136,8 +171,9 @@ export class OrdemCarregamentoService {
   }
 
     // Pedidos da ordem de carregamento (sap-odbc), paginados por pedido.
-    searchPedidos(dataInicial: string, dataFinal: string, filial: string, localidade: string | undefined, vendedor: number, cidade: string, pagina: number): Observable<{ content: PedidoVenda[]; temMais: boolean }> {
-      const params = this.filtrosBusca(dataInicial, dataFinal, filial, localidade, vendedor, cidade).set('pagina', String(pagina));
+    // frete: 'com' | 'sem' | 'todos'.
+    searchPedidos(dataInicial: string, dataFinal: string, filial: string, localidades: string[], vendedor: number, cidade: string, frete: string, pagina: number): Observable<{ content: PedidoVenda[]; temMais: boolean }> {
+      const params = this.filtrosBusca(dataInicial, dataFinal, filial, localidades, vendedor, cidade).set('frete', frete).set('pagina', String(pagina));
       return this.http
         .get<{ content: PedidoVenda[]; temMais: boolean }>(`${this.url}/search-pedidos`, { params })
         .pipe(
@@ -146,8 +182,8 @@ export class OrdemCarregamentoService {
     }
 
     // NF de venda futura com saldo, paginada por documento.
-    searchFaturas(dataInicial: string, dataFinal: string, filial: string, localidade: string | undefined, vendedor: number, cidade: string, pagina: number): Observable<{ content: PedidoVenda[]; temMais: boolean }> {
-      const params = this.filtrosBusca(dataInicial, dataFinal, filial, localidade, vendedor, cidade).set('pagina', String(pagina));
+    searchFaturas(dataInicial: string, dataFinal: string, filial: string, localidades: string[], vendedor: number, cidade: string, pagina: number): Observable<{ content: PedidoVenda[]; temMais: boolean }> {
+      const params = this.filtrosBusca(dataInicial, dataFinal, filial, localidades, vendedor, cidade).set('pagina', String(pagina));
       return this.http
         .get<{ content: PedidoVenda[]; temMais: boolean }>(`${this.url}/search-faturas`, { params })
         .pipe(
@@ -168,7 +204,16 @@ export class OrdemCarregamentoService {
       return this.http.get(`${this.url}/danfes/${idCarregamento}`, { responseType: 'blob' });
     }
 
-    private filtrosBusca(dataInicial: string, dataFinal: string, filial: string, localidade: string | undefined, vendedor: number, cidade: string): HttpParams {
+    // Gera na BankPlus os boletos que faltam nas NFs da ordem; clicar de novo nao duplica.
+    gerarBoletos(idCarregamento: number): Observable<ResultadoBoleto[]> {
+      return this.http.post<ResultadoBoleto[]>(`${this.url}/${idCarregamento}/boletos`, {});
+    }
+
+    boletos(idCarregamento: number): Observable<Blob> {
+      return this.http.get(`${this.url}/boletos/${idCarregamento}`, { responseType: 'blob' });
+    }
+
+    private filtrosBusca(dataInicial: string, dataFinal: string, filial: string, localidades: string[], vendedor: number, cidade: string): HttpParams {
       let params = new HttpParams()
         .set('filial', filial.toString())
 
@@ -176,8 +221,9 @@ export class OrdemCarregamentoService {
         params = params.set('cidade', cidade);
       }
 
-      if (localidade) {
-        params = params.set('localidade', localidade);
+      // parametro repetido (localidade=5&localidade=7); o backend aceita ate 10
+      for (const localidade of localidades) {
+        params = params.append('localidade', localidade);
       }
 
       if (vendedor != null) {
