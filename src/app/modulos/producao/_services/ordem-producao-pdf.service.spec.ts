@@ -51,6 +51,17 @@ describe('OrdemProducaoPdfService', () => {
     expect(conteudo).toContain('(500)')
   })
 
+  it('bloco de ensaque sai com o PAC escolhido no detalhe', () => {
+    const pdc = OrdemProducao.from({ ...ordem(1), ItemNo: 'PDC*21',
+      Produto: { Ensaques: [{ ItemCode: 'PAC*87' }, { ItemCode: 'PAC*252' }] } })
+    pdc.ensaque = 'PAC*252'
+
+    const conteudo = texto(service.ordemProducao([pdc]))
+
+    expect(conteudo).toContain('PAC*252')
+    expect(conteudo).not.toContain('PAC*87')
+  })
+
   it('ordem de producao com muitas materias-primas continua numa folha so', () => {
     [1, 12, 25, 40].forEach(quantidade => {
       const doc = service.ordemProducao([ordem(1, quantidade)])

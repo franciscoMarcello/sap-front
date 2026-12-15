@@ -80,6 +80,8 @@ export class OrdemProducaoDetalheComponent implements OnInit, OnDestroy {
     this.service.detalhe(Number(this.route.snapshot.paramMap.get('id'))).subscribe({
       next: ordem => {
         this.ordem = ordem
+        const ensaques = ordem.Produto?.Ensaques ?? []
+        ordem.ensaque = ensaques.length == 1 ? ensaques[0].ItemCode : null
         this.lote = this.autosave<string>(ordem.U_lote_producao, 'U_lote_producao', {
           doServidor: valor => valor ?? '',
           paraEnvio: valor => (valor ?? '').trim(),

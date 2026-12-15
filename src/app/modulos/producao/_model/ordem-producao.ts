@@ -70,6 +70,8 @@ export class ProdutoDaOrdem {
     PesoSaco : number
     UnidadeVenda : string
     Formula : number
+    // So na ordem de PDC: PACs ativos cuja estrutura usa este PDC.
+    Ensaques : Array<{ ItemCode : string, ItemName : string }> = []
 }
 
 export class OrdemProducaoLinha {
@@ -156,6 +158,15 @@ export class OrdemProducao {
     }
 
     // Copia com lote e validade trocados (o que esta digitado na tela), para o PDF nao esperar o autosave.
+    // PAC escolhido no detalhe para o bloco de ensaque do PDF (nao vai para o SAP).
+    ensaque : string
+
+    // Codigo do bloco de ensaque: o PAC escolhido; com PACs possiveis e nenhum escolhido, fica em branco
+    // para escrever a mao (o PDC no saco estaria errado); sem PAC nenhum, o proprio item.
+    get codigoEnsaque() : string {
+        return this.Produto?.Ensaques?.length ? (this.ensaque ?? '') : this.ItemNo
+    }
+
     comLoteValidade(lote : string, validade : string) : OrdemProducao {
         return OrdemProducao.from({ ...this, U_lote_producao: lote || null, U_validade_producao: validade || null })
     }

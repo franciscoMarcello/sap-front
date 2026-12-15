@@ -220,7 +220,7 @@ export class OrdemProducaoPdfService {
     this.tabela(doc, y + espaco + 1, {
       head: [[{ content: 'ENSAQUE', colSpan: 4 }]],
       body: [
-        [rotulo('Cód SAP:'), valor(ordem.ItemNo), rotulo('OP:'), valor(ordem.DocumentNumber)],
+        [rotulo('Cód SAP:'), valor(ordem.codigoEnsaque), rotulo('OP:'), valor(ordem.DocumentNumber)],
         [rotulo('Lote:'), valor(ordem.U_lote_producao), rotulo('Validade:'), valor(ordem.validade)],
       ],
       bodyStyles: { minCellHeight: LACUNA },

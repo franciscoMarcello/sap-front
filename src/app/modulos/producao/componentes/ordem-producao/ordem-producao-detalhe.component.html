@@ -87,6 +87,17 @@
               <small class="text-muted d-block">Calculada: {{ ordem.validadeCalculada }}@if (ordem.Produto?.ValidadeDias) { ({{ ordem.Produto.ValidadeDias }} dias)}</small>
             }
           </div>
+          @if (ordem.Produto?.Ensaques?.length) {
+            <div class="col-md-4 col-12 mb-2">
+              <label class="small text-muted d-block mb-0" for="ensaqueProducao">Ensaque (PAC no PDF)</label>
+              <select id="ensaqueProducao" class="form-control" [(ngModel)]="ordem.ensaque">
+                <option [ngValue]="null">Em branco (escrever à mão)</option>
+                @for (pac of ordem.Produto.Ensaques; track pac.ItemCode) {
+                  <option [ngValue]="pac.ItemCode">{{ pac.ItemCode }} - {{ pac.ItemName }}</option>
+                }
+              </select>
+            </div>
+          }
         <div class="col-md-2 col-6 mb-2"><small class="text-muted d-block">Nº SysFeed</small>{{ ordem.U_sysfeed_numero || '—' }}</div>
         <div class="col-md-2 col-6 mb-2"><small class="text-muted d-block">Fórmula SysFeed</small>{{ ordem.Produto?.Formula || '—' }}</div>
         @if (ordem.ensacado) {

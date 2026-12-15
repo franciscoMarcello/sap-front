@@ -35,6 +35,18 @@ describe('OrdemProducao', () => {
     expect(ordem.rejeitado).toBe('')
   })
 
+  it('ensaque: PAC escolhido; com PACs e nenhum escolhido fica em branco; sem PAC e o proprio item', () => {
+    const pdc = OrdemProducao.from({ ItemNo: 'PDC0000021',
+      Produto: { Ensaques: [{ ItemCode: 'PAC0000087' }, { ItemCode: 'PAC0000252' }] } })
+    expect(pdc.codigoEnsaque).toBe('')
+    pdc.ensaque = 'PAC0000252'
+    expect(pdc.codigoEnsaque).toBe('PAC0000252')
+    // o PDF imprime a copia com lote/validade: a escolha vai junto
+    expect(pdc.comLoteValidade('L1', null).codigoEnsaque).toBe('PAC0000252')
+
+    expect(OrdemProducao.from({ ItemNo: 'INS0000048', Produto: {} }).codigoEnsaque).toBe('INS0000048')
+  })
+
   it('ordem de producao a granel (PDC) nao inventa sacos nem peso do saco', () => {
     const ordem = OrdemProducao.from({ ItemNo: 'PDC0000002', PlannedQuantity: 3013.5, Produto: { PesoSaco: 1 } })
 
